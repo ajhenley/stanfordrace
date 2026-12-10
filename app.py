@@ -1,7 +1,7 @@
 """
 Stanford first-year enrollment by race/ethnicity.
 
-Tab 1 - Long-term trend, fall 2006-2025 (Common Data Set, federal/IPEDS method)
+Tab 1 - Long-term trend, fall 1986-2025 (IPEDS 1986-1998, Common Data Set 1999-2025; federal method)
 Tab 2 - Since the ruling, Classes of 2027-2030 (Stanford's check-all-that-apply releases)
 
 Run:  streamlit run app.py
@@ -61,7 +61,7 @@ def load(name: str) -> pd.DataFrame:
     return pd.read_csv(HERE / name)
 
 
-fed = load("stanford_enrollment_federal_2006_2025.csv")
+fed = load("stanford_enrollment_federal_1986_2025.csv")
 chk = load("stanford_enrollment_checkall_2023_2026.csv")
 
 # Combined URM share (federal categories are mutually exclusive, so they add).
@@ -89,7 +89,7 @@ with st.sidebar:
     show_context = st.toggle("Show Asian, White and International for context", value=False)
     st.divider()
     st.caption(
-        "**Long-term tab:** Stanford Common Data Set, federal method, fall 2006–2025.\n\n"
+        "**Long-term tab:** IPEDS (1986–1998) and Stanford Common Data Set (1999–2025), federal method.\n\n"
         "**Since-the-ruling tab:** Stanford's check-all-that-apply releases, "
         "Classes of 2027–2030 (includes fall 2026)."
     )
@@ -97,7 +97,7 @@ with st.sidebar:
 st.title("Stanford first-year enrollment by race/ethnicity")
 
 tab_long, tab_recent = st.tabs(
-    ["Long-term trend · fall 2006–2025", "Since the ruling · Classes of 2027–2030"]
+    ["Long-term trend · fall 1986–2025", "Since the ruling · Classes of 2027–2030"]
 )
 
 # ==========================================================================
@@ -105,17 +105,18 @@ tab_long, tab_recent = st.tabs(
 # ==========================================================================
 with tab_long:
     st.markdown(
-        "Share of each entering first-year class, from Stanford's Common Data Set "
-        "(the same race categories the federal government uses). The Supreme Court's "
+        "Share of each entering first-year class: federal IPEDS data for 1986–1998 and "
+        "Stanford's Common Data Set from 1999 (both use federal race categories). The Supreme Court's "
         "*SFFA* ruling came in June 2023; **fall 2024 was the first class admitted after it.**"
     )
 
     c1, c2, c3 = st.columns([2, 2, 3])
     with c1:
+        years = sorted(y for y in fed["fall"].unique() if y < fed["fall"].max())
         baseline = st.selectbox(
             "Compare fall 2025 against",
-            options=list(range(2010, 2025)),
-            index=list(range(2010, 2025)).index(2023),
+            options=years,
+            index=years.index(2023),
             format_func=lambda y: f"Fall {y}" + (" (last pre-ruling class)" if y == 2023 else ""),
         )
     with c2:
@@ -127,7 +128,7 @@ with tab_long:
         )
     with c3:
         show_pre2010 = st.toggle(
-            "Show 2006–2009 (older race categories)",
+            "Show 1986–2009 (older race categories)",
             value=True,
             help="Before 2010, multiracial students had to pick a single race and "
             "Pacific Islanders were counted with Asians, so these years aren't "
@@ -142,18 +143,23 @@ with tab_long:
     if kpi_groups:
         cols = st.columns(len(kpi_groups))
         for col, g in zip(cols, kpi_groups):
-            now, then = lk[(g, latest)], lk[(g, baseline)]
-            series_2010 = fed_all[(fed_all["group"] == g) & (fed_all["fall"] >= 2010)]
-            note = (
-                "Lowest share in the 2010–2025 data"
-                if now <= series_2010["pct"].min()
-                else f"2010+ low: {series_2010['pct'].min():.1f}% "
-                f"(fall {int(series_2010.loc[series_2010['pct'].idxmin(), 'fall'])})"
-            )
+            now = lk[(g, latest)]
+            then = lk.get((g, baseline), float("nan"))  # Pacific Islander / URM combined start in 2010
+            full = fed_all[fed_all["group"] == g]
+            s2010 = full[full["fall"] >= 2010]
+            if now <= full["pct"].min():
+                note = f"Lowest share since {int(full['fall'].min())} (start of data)"
+            elif now <= s2010["pct"].min():
+                lo = full.loc[full["pct"].idxmin()]
+                note = f"Lowest since 2010 · series low {lo['pct']:.1f}% (fall {int(lo['fall'])})"
+            else:
+                lo = full.loc[full["pct"].idxmin()]
+                note = f"Series low: {lo['pct']:.1f}% (fall {int(lo['fall'])})"
             col.metric(
                 label=f"{SHORT[g]} · fall {latest}",
                 value=f"{now:.1f}%",
-                delta=f"{now - then:+.1f} pts vs fall {baseline}",
+                delta=None if pd.isna(then) else f"{now - then:+.1f} pts vs fall {baseline}",
+                help=None if not pd.isna(then) else "No comparable figure for the comparison year (group reported separately only from 2010).",
             )
             col.caption(note)
     else:
@@ -161,11 +167,15 @@ with tab_long:
 
     # Trend chart
     fig = go.Figure()
-    start = 2006 if show_pre2010 else 2010
+    start = 1986 if show_pre2010 else 2010
     plot_groups = kpi_groups + (["Asian", "White", "International"] if show_context else [])
 
     for g in plot_groups:
         d = fed_all[(fed_all["group"] == g) & (fed_all["fall"] >= start)].sort_values("fall")
+        # 1987 and 1989: no race data collected -> leave a visible gap.
+        gaps = [y for y in (1987, 1989) if y >= start and d["fall"].min() < y]
+        if gaps:
+            d = pd.concat([d, pd.DataFrame({"fall": gaps, "group": g})]).sort_values("fall")
         color = COLORS.get(g, CONTEXT_COLOR)
         focus = g in COLORS
         # Draw pre-2010 and 2010+ as separate segments: the category change is a real break.
@@ -180,9 +190,10 @@ with tab_long:
                     legendgroup=g,
                     showlegend=bool(seg_i == 1 or d["fall"].min() >= 2010),
                     mode="lines+markers",
+                    connectgaps=False,
                     line=dict(color=color, width=2, dash="solid" if focus else "dot"),
                     marker=dict(size=8, line=dict(width=2, color="white")),
-                    customdata=seg[["class_of", "count", "total"]].values,
+                    customdata=seg[["class_of", "count", "total"]].fillna(0).values,
                     hovertemplate=(
                         f"<b>{SHORT[g]}</b><br>Fall %{{x}} (Class of %{{customdata[0]}})"
                         "<br>%{y:.1f}% · %{customdata[1]:,} of %{customdata[2]:,}"
@@ -190,16 +201,21 @@ with tab_long:
                     ),
                 )
             )
-        last = d.iloc[-1]
+        last = d.dropna(subset=["pct"]).iloc[-1]
         fig.add_annotation(
             x=last["fall"], y=last["pct"], text=SHORT[g], xanchor="left", xshift=10,
             showarrow=False, font=dict(size=12, color="#555"),
         )
 
     if show_pre2010:
-        fig.add_vrect(x0=2005.5, x1=2009.5, fillcolor="rgba(128,128,128,0.08)", line_width=0)
+        fig.add_vrect(x0=1985.5, x1=2009.5, fillcolor="rgba(128,128,128,0.08)", line_width=0)
+        fig.add_vline(x=1998.5, line=dict(color="#ccc", width=1, dash="dot"))
         fig.add_annotation(
-            x=2007.5, y=1, yref="paper", yanchor="bottom", showarrow=False,
+            x=1998.5, y=0.02, yref="paper", xanchor="center", showarrow=False, bgcolor="white",
+            text="IPEDS ← | → Stanford CDS", font=dict(size=10, color="#888"),
+        )
+        fig.add_annotation(
+            x=1997.5, y=1, yref="paper", yanchor="bottom", showarrow=False,
             text="Older race categories", font=dict(size=11, color="#777"),
         )
     fig.add_vline(x=2023.5, line=dict(color="#999", width=1, dash="dash"))
@@ -213,20 +229,20 @@ with tab_long:
         hovermode="closest",
         legend=dict(orientation="h", yanchor="top", y=-0.12, x=0),
         plot_bgcolor="rgba(0,0,0,0)",
-        xaxis=dict(dtick=1 if not show_pre2010 else 2, showgrid=False, title="Fall of entry"),
+        xaxis=dict(dtick=2 if not show_pre2010 else 4, showgrid=False, title="Fall of entry"),
         yaxis=dict(title="Share of first-year class (%)", ticksuffix="%",
                    gridcolor=GRID, rangemode="tozero"),
     )
     st.plotly_chart(fig, width="stretch")
     st.caption(
         "Shares of all first-time, first-year students, including international students "
-        "(counted only as International). Gray band = 2006–2009, when race categories "
-        "differed; lines break at 2010 for that reason. Fall 2020–2021 sizes were affected "
-        "by COVID-era gap years."
+        "(counted only as International). Gray band = 1986–2009, when race categories "
+        "differed; lines break at 2010 for that reason. No race data exists for fall 1987 "
+        "or 1989 (gaps). Fall 2020–2021 sizes were affected by COVID-era gap years."
     )
 
     # Data table
-    with st.expander("Data table (fall 2006–2025)"):
+    with st.expander("Data table (fall 1986–2025)"):
         order = URM + ["URM combined", "Asian", "White", "Two or more races", "International", "Unknown"]
         tbl = (
             fed_all.pivot(index="group", columns="fall", values="pct")
@@ -238,7 +254,7 @@ with tab_long:
         st.download_button(
             "Download CSV (counts and shares)",
             fed.to_csv(index=False).encode(),
-            file_name="stanford_first_year_race_2006_2025.csv",
+            file_name="stanford_first_year_race_1986_2025.csv",
             mime="text/csv",
         )
 
@@ -353,6 +369,10 @@ with st.expander("How to read this data"):
   non-Hispanic students go in "Two or more races," and anyone Hispanic is counted as
   Hispanic. The since-the-ruling tab uses Stanford's check-all-that-apply count, which
   gives higher numbers for each group. **Don't compare numbers across the two tabs.**
+- **Two sources, one method.** 1986–1998 come from the federal IPEDS Fall Enrollment
+  survey (Stanford's full-time, first-time freshmen); 1999 onward come from Stanford's
+  Common Data Set, which Stanford fills in from its IPEDS report. The two match exactly
+  for 1999 and 2000. IPEDS did not collect race data in fall 1987 or 1989.
 - **2010 category change.** Before fall 2010, multiracial students had to pick one race
   and Pacific Islanders were counted with Asians. Part of the drop from 2009 to 2010
   comes from that change, not from admissions.
@@ -370,7 +390,9 @@ st.markdown(
     """
 - Stanford Common Data Set, 2008–09 through 2025–26 (section B2), via
   [Stanford IRDS](https://irds.stanford.edu/data-findings/cds)
-- Stanford Common Data Set 2006–07 and 2007–08, via the
+- [IPEDS Fall Enrollment survey](https://nces.ed.gov/ipeds/datacenter/DataFiles.aspx), files
+  EF1986_A through EF98_ANR, Stanford University (UNITID 243744), line 1
+- Stanford Common Data Set 1999–2000 through 2007–08, via the
   [Stanford Web Archive](https://swap.stanford.edu/was/20110715230924/http://ucomm.stanford.edu/cds/2010.html)
 - [Stanford Report: final Class of 2028 data, with Class of 2027](https://news.stanford.edu/stories/2025/01/final-enrollment-data-for-class-of-2028-reported-in-common-data-set)
 - [Stanford Report: Class of 2029 enrollment (Nov 2025)](https://news.stanford.edu/stories/2025/11/enrollment-first-year-transfer-class)
